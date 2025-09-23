@@ -1,0 +1,134 @@
+//
+//  ContentView.swift
+//  Voice diary
+//
+//  Core responsibility: Simple proof of concept for speech recording
+
+import SwiftUI
+import Speech
+import AVFAudio
+
+@Observable
+class TranscriptionState {
+    var transcribedText = ""
+    var isRecording = false
+    var isInitializing = true
+    var logs: [String] = []
+    var error: String?
+    
+    func addLog(_ message: String) {
+        logs.append("\(Date().formatted()): \(message)")
+    }
+}
+
+struct ContentView: View {
+    @State private var state = TranscriptionState()
+    
+    var body: some View {
+        VStack(spacing: 20) {
+            Text("Voice Diary POC")
+                .font(.title)
+            
+            if state.isInitializing {
+                ProgressView("Initializing speech recognition...")
+            } else {
+                // Transcription output
+                Text(state.transcribedText.isEmpty ? "No transcription yet" : state.transcribedText)
+                    .frame(maxWidth: .infinity, minHeight: 100)
+                    .padding()
+                    .background(Color.gray.opacity(0.1))
+                    .cornerRadius(8)
+                
+                if let error = state.error {
+                    Text(error)
+                        .foregroundColor(.red)
+                        .font(.caption)
+                }
+                
+                // Record button
+                Button(action: {
+                    if state.isRecording {
+                        stopRecording()
+                    } else {
+                        startRecording()
+                    }
+                }) {
+                    Text(state.isRecording ? "Stop Recording" : "Start Recording")
+                        .foregroundColor(.white)
+                        .padding()
+                        .background(state.isRecording ? Color.red : Color.blue)
+                        .cornerRadius(8)
+                }
+                .disabled(state.isInitializing)
+            }
+            
+            // Debug logs
+            ScrollView {
+                VStack(alignment: .leading) {
+                    ForEach(state.logs, id: \.self) { log in
+                        Text(log)
+                            .font(.system(.footnote, design: .monospaced))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding()
+            .background(Color.black.opacity(0.05))
+            .cornerRadius(8)
+        }
+        .padding()
+        .task {
+            await initializeTranscription()
+        }
+    }
+    
+    private func initializeTranscription() async {
+        state.addLog("Starting initialization...")
+        
+        // Step 1: Check locale support
+        guard let locale = await SpeechTranscriber.supportedLocales.first(where: { $0.identifier == Locale.current.identifier }) else {
+            state.error = "Current language is not supported"
+            state.addLog("Language not supported")
+            return
+        }
+        state.addLog("Locale supported: \(locale.identifier)")
+        
+        // Step 2: Create transcriber with offline transcription
+        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+        state.addLog("Transcriber created")
+        
+        // Step 3: Check and install assets if needed
+        do {
+            if let installRequest = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                state.addLog("Downloading language assets...")
+                try await installRequest.downloadAndInstall()
+                state.addLog("Assets installed")
+            } else {
+                state.addLog("Assets already installed")
+            }
+        } catch {
+            state.error = "Failed to install language assets: \(error.localizedDescription)"
+            state.addLog("Asset installation failed")
+            return
+        }
+        
+        state.isInitializing = false
+        state.addLog("Initialization complete")
+    }
+    
+    private func startRecording() {
+        state.isRecording = true
+        state.addLog("Starting recording...")
+        // TODO: Implement recording
+    }
+    
+    private func stopRecording() {
+        state.isRecording = false
+        state.addLog("Stopping recording...")
+        // TODO: Implement stop
+    }
+}
+
+#Preview {
+    ContentView()
+}
