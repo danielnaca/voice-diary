@@ -16,6 +16,11 @@ class TranscriptionState {
     var logs: [String] = []
     var error: String?
     
+    // Keep references to important objects
+    var transcriber: SpeechTranscriber?
+    var analyzer: SpeechAnalyzer?
+    var audioFormat: AVAudioFormat?
+    
     func addLog(_ message: String) {
         logs.append("\(Date().formatted()): \(message)")
     }
@@ -95,20 +100,48 @@ struct ContentView: View {
         
         // Step 2: Create transcriber with offline transcription
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+        state.transcriber = transcriber
         state.addLog("Transcriber created")
         
         // Step 3: Check and install assets if needed
-        do {
-            if let installRequest = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                state.addLog("Downloading language assets...")
-                try await installRequest.downloadAndInstall()
-                state.addLog("Assets installed")
-            } else {
-                state.addLog("Assets already installed")
+        let isInstalled = await Set(SpeechTranscriber.installedLocales).contains(locale)
+        if isInstalled {
+            state.addLog("Language assets already installed")
+        } else {
+            do {
+                if let installRequest = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    state.addLog("Downloading language assets...")
+                    try await installRequest.downloadAndInstall()
+                    state.addLog("Assets installed")
+                }
+            } catch {
+                state.error = "Failed to install language assets: \(error.localizedDescription)"
+                state.addLog("Asset installation failed")
+                return
             }
+        }
+        
+        // Step 4: Get best available audio format
+        guard let audioFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            state.error = "Failed to get compatible audio format"
+            state.addLog("Audio format initialization failed")
+            return
+        }
+        state.audioFormat = audioFormat
+        state.addLog("Audio format configured: \(audioFormat.sampleRate)Hz, \(audioFormat.channelCount) channels")
+        
+        // Step 5: Create analyzer with transcriber
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        state.analyzer = analyzer
+        state.addLog("Analyzer created")
+        
+        // Step 6: Prepare analyzer for better responsiveness
+        do {
+            try await analyzer.prepareToAnalyze(in: audioFormat)
+            state.addLog("Analyzer prepared")
         } catch {
-            state.error = "Failed to install language assets: \(error.localizedDescription)"
-            state.addLog("Asset installation failed")
+            state.error = "Failed to prepare analyzer: \(error.localizedDescription)"
+            state.addLog("Analyzer preparation failed")
             return
         }
         
