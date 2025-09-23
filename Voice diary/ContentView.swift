@@ -20,6 +20,9 @@ class TranscriptionState {
     var transcriber: SpeechTranscriber?
     var analyzer: SpeechAnalyzer?
     var audioFormat: AVAudioFormat?
+    var audioEngine: AVAudioEngine?
+    var inputNode: AVAudioInputNode?
+    var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     
     func addLog(_ message: String) {
         logs.append("\(Date().formatted()): \(message)")
@@ -150,15 +153,82 @@ struct ContentView: View {
     }
     
     private func startRecording() {
-        state.isRecording = true
-        state.addLog("Starting recording...")
-        // TODO: Implement recording
+        Task {
+            do {
+                state.isRecording = true
+                state.addLog("Starting recording...")
+                
+                // Create audio engine if needed
+                if state.audioEngine == nil {
+                    state.audioEngine = AVAudioEngine()
+                    state.inputNode = state.audioEngine?.inputNode
+                }
+                
+                guard let audioEngine = state.audioEngine,
+                      let inputNode = state.inputNode,
+                      let audioFormat = state.audioFormat else {
+                    throw NSError(domain: "VoiceDiary", code: 1, userInfo: [NSLocalizedDescriptionKey: "Audio setup failed"])
+                }
+                
+                // Create input stream
+                let (inputSequence, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
+                state.inputContinuation = continuation
+                
+                // Install tap on input node
+                inputNode.installTap(onBus: 0, bufferSize: 1024, format: audioFormat) { buffer, time in
+                    let input = AnalyzerInput(buffer: buffer, bufferStartTime: time)
+                    continuation.yield(input)
+                }
+                
+                // Start audio engine
+                try audioEngine.start()
+                state.addLog("Audio engine started")
+                
+                // Start analysis
+                guard let analyzer = state.analyzer else { return }
+                try await analyzer.analyzeSequence(inputSequence)
+                
+                // Handle transcription results
+                guard let transcriber = state.transcriber else { return }
+                for try await result in transcriber.results {
+                    if result.isFinal {
+                        state.transcribedText = String(result.text.characters)
+                        state.addLog("Received transcription")
+                    }
+                }
+            } catch {
+                state.error = error.localizedDescription
+                state.addLog("Recording failed: \(error.localizedDescription)")
+                state.isRecording = false
+            }
+        }
     }
     
     private func stopRecording() {
         state.isRecording = false
         state.addLog("Stopping recording...")
-        // TODO: Implement stop
+        
+        // Stop audio engine
+        state.audioEngine?.stop()
+        state.inputNode?.removeTap(onBus: 0)
+        state.addLog("Audio engine stopped")
+        
+        // Close input stream
+        state.inputContinuation?.finish()
+        state.inputContinuation = nil
+        
+        // Finalize analysis
+        Task {
+            do {
+                if let analyzer = state.analyzer {
+                    try await analyzer.finalizeAndFinishThroughEndOfInput()
+                    state.addLog("Analysis finalized")
+                }
+            } catch {
+                state.error = error.localizedDescription
+                state.addLog("Error finalizing: \(error.localizedDescription)")
+            }
+        }
     }
 }
 
