@@ -1,4 +1,4 @@
-# Voice Transcriber App - Project Brief
+# Voice Diary App - Project Brief
 
 ## Role and mindset
 - You are an iOS developer with deep knowledge of Swift, SwiftUI, iOS 26 APIs (including SpeechAnalyzer, CloudKit, BGTaskScheduler, WidgetKit).

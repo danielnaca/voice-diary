@@ -8,10 +8,14 @@ import SwiftUI
 import Speech
 import AVFAudio
 
-@Observable
-class TranscriptionState {
+@Observable class TranscriptionState {
+    enum RecordingState {
+        case idle
+        case recording
+    }
+    
     var transcribedText = ""
-    var isRecording = false
+    var recordingState = RecordingState.idle
     var isInitializing = true
     var logs: [String] = []
     var error: String?
@@ -24,13 +28,51 @@ class TranscriptionState {
     var inputNode: AVAudioInputNode?
     var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     
-    func addLog(_ message: String) {
-        logs.append("\(Date().formatted()): \(message)")
+    // Task references for proper cancellation
+    var analyzerTask: Task<Void, Never>?
+    var transcriptionTask: Task<Void, Never>?
+    
+    var buttonTitle: String {
+        switch recordingState {
+        case .idle: return "Start Recording"
+        case .recording: return "Stop Recording"
+        }
+    }
+    
+    func addLog(_ message: String, debugOnly: Bool = false) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M/dd/yyyy, HH:mm:ss"
+        let timestamp = formatter.string(from: Date())
+        let logMessage = "\(timestamp): \(message)"
+        
+        // Always add to UI logs unless debugOnly
+        if !debugOnly {
+            logs.append(logMessage)
+        }
+        
+        // Always print to console with more context
+        print("🗣 [\(recordingState)] \(logMessage)")
+    }
+    
+    func cleanup() {
+        transcriber = nil
+        analyzer = nil
+        audioEngine = nil
+        inputNode = nil
+        inputContinuation = nil
+        analyzerTask?.cancel()
+        transcriptionTask?.cancel()
+        analyzerTask = nil
+        transcriptionTask = nil
     }
 }
 
 struct ContentView: View {
     @State private var state = TranscriptionState()
+    
+    init() {
+        print("🚀 App: ContentView initialization started")
+    }
     
     var body: some View {
         VStack(spacing: 20) {
@@ -55,16 +97,23 @@ struct ContentView: View {
                 
                 // Record button
                 Button(action: {
-                    if state.isRecording {
+                    state.addLog("Button pressed while in state: \(state.recordingState)", debugOnly: true)
+                    switch state.recordingState {
+                    case .recording:
+                        state.addLog("🔴 Stop recording requested", debugOnly: true)
                         stopRecording()
-                    } else {
+                    case .idle:
+                        state.addLog("🔵 Start recording requested", debugOnly: true)
                         startRecording()
+                    default:
+                        state.addLog("⚠️ Button pressed in unexpected state", debugOnly: true)
+                        break
                     }
                 }) {
-                    Text(state.isRecording ? "Stop Recording" : "Start Recording")
+                    Text(state.buttonTitle)
                         .foregroundColor(.white)
                         .padding()
-                        .background(state.isRecording ? Color.red : Color.blue)
+                        .background(state.recordingState == .recording ? Color.red : Color.blue)
                         .cornerRadius(8)
                 }
                 .disabled(state.isInitializing)
@@ -91,10 +140,14 @@ struct ContentView: View {
     }
     
     private func initializeTranscription() async {
+        print("🚀 App: Starting full initialization sequence")
         state.addLog("Starting initialization...")
         
         // Step 1: Check locale support
-        guard let locale = await SpeechTranscriber.supportedLocales.first(where: { $0.identifier == Locale.current.identifier }) else {
+        print("🚀 App: Checking locale support...")
+        let supportedLocales = await SpeechTranscriber.supportedLocales
+        print("🚀 App: Found \(supportedLocales.count) supported locales")
+        guard let locale = supportedLocales.first(where: { $0.identifier == Locale.current.identifier }) else {
             state.error = "Current language is not supported"
             state.addLog("Language not supported")
             return
@@ -140,11 +193,20 @@ struct ContentView: View {
         
         // Step 6: Prepare analyzer for better responsiveness
         do {
-            try await analyzer.prepareToAnalyze(in: audioFormat)
+            print("🚀 App: Starting analyzer preparation...")
+            var progress: Progress?
+            try await analyzer.prepareToAnalyze(in: audioFormat, withProgressReadyHandler: { p in
+                progress = p
+                print("🚀 App: Preparation progress available: \(p.completedUnitCount)/\(p.totalUnitCount)")
+            })
+            if let p = progress {
+                print("🚀 App: Final preparation status: \(p.completedUnitCount)/\(p.totalUnitCount)")
+            }
             state.addLog("Analyzer prepared")
         } catch {
             state.error = "Failed to prepare analyzer: \(error.localizedDescription)"
             state.addLog("Analyzer preparation failed")
+            print("🚀 App: Analyzer preparation failed: \(error)")
             return
         }
         
@@ -155,8 +217,22 @@ struct ContentView: View {
     private func startRecording() {
         Task {
             do {
-                state.isRecording = true
+                state.recordingState = .recording
                 state.addLog("Starting recording...")
+                
+                // Create fresh transcriber and analyzer for each session
+                guard let locale = await SpeechTranscriber.supportedLocales.first(where: { $0.identifier == Locale.current.identifier }) else {
+                    throw NSError(domain: "VoiceDiary", code: 0, userInfo: [NSLocalizedDescriptionKey: "Language not supported"])
+                }
+                
+                let transcriber = SpeechTranscriber(locale: locale,
+                                              transcriptionOptions: [],
+                                              reportingOptions: [.volatileResults],
+                                              attributeOptions: [.audioTimeRange])
+                let analyzer = SpeechAnalyzer(modules: [transcriber])
+                
+                state.transcriber = transcriber
+                state.analyzer = analyzer
                 
                 // Create audio engine if needed
                 if state.audioEngine == nil {
@@ -166,8 +242,18 @@ struct ContentView: View {
                 
                 guard let audioEngine = state.audioEngine,
                       let inputNode = state.inputNode,
-                      let audioFormat = state.audioFormat else {
+                      let analyzerFormat = state.audioFormat else {
                     throw NSError(domain: "VoiceDiary", code: 1, userInfo: [NSLocalizedDescriptionKey: "Audio setup failed"])
+                }
+                
+                // Get native input format
+                let nativeFormat = inputNode.outputFormat(forBus: 0)
+                state.addLog("Native format: \(nativeFormat.sampleRate)Hz, \(nativeFormat.channelCount) channels")
+                
+                // Create format converter
+                let converter = AVAudioConverter(from: nativeFormat, to: analyzerFormat)
+                guard let converter = converter else {
+                    throw NSError(domain: "VoiceDiary", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to create format converter"])
                 }
                 
                 // Create input stream
@@ -175,58 +261,119 @@ struct ContentView: View {
                 state.inputContinuation = continuation
                 
                 // Install tap on input node
-                inputNode.installTap(onBus: 0, bufferSize: 1024, format: audioFormat) { buffer, time in
-                    let input = AnalyzerInput(buffer: buffer, bufferStartTime: time)
+                inputNode.installTap(onBus: 0, bufferSize: 1024, format: nativeFormat) { buffer, time in
+                    // Create output buffer
+                    let frameCount = AVAudioFrameCount(Double(buffer.frameLength) * analyzerFormat.sampleRate / nativeFormat.sampleRate)
+                    guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: analyzerFormat,
+                                                            frameCapacity: frameCount) else { return }
+                    
+                    var error: NSError?
+                    converter.convert(to: outputBuffer, error: &error) { inNumPackets, outStatus in
+                        outStatus.pointee = .haveData
+                        return buffer
+                    }
+                    
+                    if let error = error {
+                        state.addLog("Conversion error: \(error.localizedDescription)")
+                        return
+                    }
+                    
+                    // Calculate correct time
+                    let cmTime = CMTime(seconds: time.audioTimeStamp.mSampleTime / Double(nativeFormat.sampleRate),
+                                      preferredTimescale: 44100)
+                    
+                    let input = AnalyzerInput(buffer: outputBuffer, bufferStartTime: cmTime)
                     continuation.yield(input)
                 }
                 
-                // Start audio engine
-                try audioEngine.start()
-                state.addLog("Audio engine started")
-                
                 // Start analysis
-                guard let analyzer = state.analyzer else { return }
-                try await analyzer.analyzeSequence(inputSequence)
+                guard let analyzer = state.analyzer,
+                      let transcriber = state.transcriber else { return }
                 
-                // Handle transcription results
-                guard let transcriber = state.transcriber else { return }
-                for try await result in transcriber.results {
-                    if result.isFinal {
-                        state.transcribedText = String(result.text.characters)
-                        state.addLog("Received transcription")
+                state.addLog("Starting analysis...")
+                
+                // Create analyzer task to handle the input sequence
+                state.analyzerTask = Task {
+                    do {
+                        // Start analyzing the input sequence
+                        try await analyzer.analyzeSequence(inputSequence)
+                        
+                        // Finalize when input is done
+                        try await analyzer.finalizeAndFinishThroughEndOfInput()
+                        state.addLog("Analysis finalized")
+                    } catch {
+                        if !Task.isCancelled {
+                            state.error = "Analysis error: \(error.localizedDescription)"
+                            state.addLog("Analysis error: \(error.localizedDescription)")
+                        }
                     }
                 }
+                
+                // Create separate task for handling transcription results
+                state.transcriptionTask = Task {
+                    do {
+                        var finalText = AttributedString()
+                        
+                        for try await result in transcriber.results {
+                            if result.isFinal {
+                                finalText.append(result.text)
+                                state.transcribedText = String(finalText.characters)
+                                state.addLog("📝 Transcribed: \(String(result.text.characters))")
+                            }
+                        }
+                    } catch {
+                        if !Task.isCancelled {
+                            state.error = "Transcription error: \(error.localizedDescription)"
+                            state.addLog("Transcription error: \(error.localizedDescription)")
+                        }
+                    }
+                }
+                
+                // Start audio engine last
+                try audioEngine.start()
+                state.addLog("Audio engine started")
+                state.recordingState = .recording
             } catch {
                 state.error = error.localizedDescription
                 state.addLog("Recording failed: \(error.localizedDescription)")
-                state.isRecording = false
+                state.recordingState = .idle
             }
         }
     }
     
     private func stopRecording() {
-        state.isRecording = false
-        state.addLog("Stopping recording...")
-        
-        // Stop audio engine
-        state.audioEngine?.stop()
-        state.inputNode?.removeTap(onBus: 0)
-        state.addLog("Audio engine stopped")
-        
-        // Close input stream
-        state.inputContinuation?.finish()
-        state.inputContinuation = nil
-        
-        // Finalize analysis
         Task {
             do {
+                state.addLog("Stopping recording...")
+                
+                // Stop audio engine first
+                state.audioEngine?.stop()
+                state.inputNode?.removeTap(onBus: 0)
+                state.addLog("Audio engine stopped")
+                
+                // Close input stream
+                state.inputContinuation?.finish()
+                
+                // Wait a bit for final results
+                try await Task.sleep(for: .milliseconds(500))
+                
+                // Cancel ongoing tasks
+                state.analyzerTask?.cancel()
+                state.transcriptionTask?.cancel()
+                
+                // Finalize analysis
                 if let analyzer = state.analyzer {
                     try await analyzer.finalizeAndFinishThroughEndOfInput()
                     state.addLog("Analysis finalized")
                 }
+                
+                // Clean up resources and reset state
+                state.cleanup()
+                state.recordingState = .idle
             } catch {
                 state.error = error.localizedDescription
                 state.addLog("Error finalizing: \(error.localizedDescription)")
+                state.recordingState = .idle
             }
         }
     }
