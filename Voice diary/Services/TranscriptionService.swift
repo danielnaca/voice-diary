@@ -6,7 +6,7 @@
 
 import Foundation
 import Speech
-import AVFAudio
+@preconcurrency import AVFAudio
 
 enum TranscriptionError: LocalizedError {
     case localeNotSupported
@@ -122,18 +122,22 @@ actor TranscriptionService {
         
         // Install tap
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nativeFormat) { [weak self] buffer, time in
-            self?.processTap(buffer: buffer,
-                           time: time,
-                           nativeFormat: nativeFormat,
-                           analyzerFormat: analyzerFormat,
-                           converter: converter,
-                           continuation: continuation)
+            guard let self = self else { return }
+            Task {
+                await self.processTap(buffer: buffer,
+                                   time: time,
+                                   nativeFormat: nativeFormat,
+                                   analyzerFormat: analyzerFormat,
+                                   converter: converter,
+                                   continuation: continuation)
+            }
         }
         
         // Start analysis
         analyzerTask = Task {
             do {
-                try await analyzer.analyzeSequence(inputSequence)
+                let lastSampleTime = try await analyzer.analyzeSequence(inputSequence)
+                try await analyzer.finalize(through: lastSampleTime)
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
             } catch {
                 if !Task.isCancelled {
@@ -168,7 +172,7 @@ actor TranscriptionService {
                           nativeFormat: AVAudioFormat,
                           analyzerFormat: AVAudioFormat,
                           converter: AVAudioConverter,
-                          continuation: AsyncStream<AnalyzerInput>.Continuation) {
+                          continuation: AsyncStream<AnalyzerInput>.Continuation) async {
         let frameCount = AVAudioFrameCount(Double(buffer.frameLength) * analyzerFormat.sampleRate / nativeFormat.sampleRate)
         guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: analyzerFormat, frameCapacity: frameCount) else { return }
         

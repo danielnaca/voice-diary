@@ -7,15 +7,14 @@
 import Foundation
 import SwiftUI
 
-@Observable
-class TranscriptionViewModel {
-    // MARK: - Public Properties
+class TranscriptionViewModel: ObservableObject {
+    // MARK: - Published Properties
     
-    var transcribedText = ""
-    var isRecording = false
-    var isInitializing = true
-    var error: String?
-    var logs: [String] = []
+    @Published var transcribedText = ""
+    @Published var isRecording = false
+    @Published var isInitializing = true
+    @Published var error: String?
+    @Published var logs: [String] = []
     
     var buttonTitle: String {
         isRecording ? "Stop Recording" : "Start Recording"
@@ -33,14 +32,18 @@ class TranscriptionViewModel {
     // MARK: - Public Methods
     
     func initialize() async {
-        addLog("Starting initialization...")
+        await MainActor.run { addLog("Starting initialization...") }
         do {
             try await transcriptionService.initialize()
-            isInitializing = false
-            addLog("Initialization complete")
+            await MainActor.run {
+                isInitializing = false
+                addLog("Initialization complete")
+            }
         } catch {
-            self.error = error.localizedDescription
-            addLog("Initialization failed: \(error.localizedDescription)")
+            await MainActor.run {
+                self.error = error.localizedDescription
+                addLog("Initialization failed: \(error.localizedDescription)")
+            }
         }
     }
     
@@ -55,32 +58,41 @@ class TranscriptionViewModel {
     // MARK: - Private Methods
     
     private func startRecording() async {
-        addLog("Starting recording...")
-        do {
+        await MainActor.run { 
+            addLog("Starting recording...")
             isRecording = true
+        }
+        do {
             try await transcriptionService.startRecording(
                 onTranscription: { [weak self] text in
-                    self?.transcribedText = text
-                    self?.addLog("📝 Transcribed: \(text)")
+                    Task { @MainActor in
+                        self?.transcribedText = text
+                        self?.addLog("📝 Transcribed: \(text)")
+                    }
                 },
                 onError: { [weak self] error in
-                    self?.error = error.localizedDescription
-                    self?.addLog("Error: \(error.localizedDescription)")
+                    Task { @MainActor in
+                        self?.error = error.localizedDescription
+                        self?.addLog("Error: \(error.localizedDescription)")
+                    }
                 }
             )
         } catch {
-            self.error = error.localizedDescription
-            addLog("Failed to start recording: \(error.localizedDescription)")
-            isRecording = false
+            await MainActor.run {
+                self.error = error.localizedDescription
+                addLog("Failed to start recording: \(error.localizedDescription)")
+                isRecording = false
+            }
         }
     }
     
     private func stopRecording() async {
-        addLog("Stopping recording...")
+        await MainActor.run { addLog("Stopping recording...") }
         await transcriptionService.stopRecording()
-        isRecording = false
+        await MainActor.run { isRecording = false }
     }
-    
+
+    @MainActor
     private func addLog(_ message: String) {
         let timestamp = dateFormatter.string(from: Date())
         let state = isRecording ? "recording" : "idle"
