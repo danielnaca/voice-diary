@@ -20,3 +20,5 @@ struct MiniTranscriptionView: View {
             .cornerRadius(8)
     }
 }
+
+

@@ -12,12 +12,24 @@ class TranscriptionViewModel: ObservableObject {
     
     @Published var transcribedText = ""
     @Published var isRecording = false
-    @Published var isInitializing = true
+    @Published var isInitializing = false
+    @Published var isInitialized = false
     @Published var error: String?
     @Published var logs: [String] = []
+    @Published var recordings: [Recording] = []
+    
+    private let hapticFeedback = UINotificationFeedbackGenerator()
     
     var buttonTitle: String {
-        isRecording ? "Stop Recording" : "Start Recording"
+        if isInitializing {
+            return "Initializing..."
+        } else if isRecording {
+            return "Stop Recording"
+        } else if !isInitialized {
+            return "Start Recording"
+        } else {
+            return "Start Recording"
+        }
     }
     
     // MARK: - Private Properties
@@ -31,17 +43,24 @@ class TranscriptionViewModel: ObservableObject {
     
     // MARK: - Public Methods
     
-    func initialize() async {
-        await MainActor.run { addLog("Starting initialization...") }
+    private func initializeIfNeeded() async {
+        guard !isInitialized && !isInitializing else { return }
+        
+        await MainActor.run { 
+            isInitializing = true
+            addLog("Starting initialization...") 
+        }
         do {
             try await transcriptionService.initialize()
             await MainActor.run {
                 isInitializing = false
+                isInitialized = true
                 addLog("Initialization complete")
             }
         } catch {
             await MainActor.run {
                 self.error = error.localizedDescription
+                isInitializing = false
                 addLog("Initialization failed: \(error.localizedDescription)")
             }
         }
@@ -58,9 +77,21 @@ class TranscriptionViewModel: ObservableObject {
     // MARK: - Private Methods
     
     private func startRecording() async {
+        // Initialize on first use
+        await initializeIfNeeded()
+        
+        guard isInitialized else {
+            await MainActor.run {
+                error = "Initialization failed. Please try again."
+                addLog("Cannot start recording: not initialized")
+            }
+            return
+        }
+        
         await MainActor.run { 
             addLog("Starting recording...")
             isRecording = true
+            hapticFeedback.prepare()
         }
         do {
             try await transcriptionService.startRecording(
@@ -68,12 +99,16 @@ class TranscriptionViewModel: ObservableObject {
                     Task { @MainActor in
                         self?.transcribedText = text
                         self?.addLog("📝 Transcribed: \(text)")
+                        if let self = self, self.isRecording {
+                            self.hapticFeedback.notificationOccurred(.success)
+                        }
                     }
                 },
                 onError: { [weak self] error in
                     Task { @MainActor in
                         self?.error = error.localizedDescription
                         self?.addLog("Error: \(error.localizedDescription)")
+                        self?.hapticFeedback.notificationOccurred(.error)
                     }
                 }
             )
@@ -82,6 +117,7 @@ class TranscriptionViewModel: ObservableObject {
                 self.error = error.localizedDescription
                 addLog("Failed to start recording: \(error.localizedDescription)")
                 isRecording = false
+                hapticFeedback.notificationOccurred(.error)
             }
         }
     }
@@ -89,7 +125,15 @@ class TranscriptionViewModel: ObservableObject {
     private func stopRecording() async {
         await MainActor.run { addLog("Stopping recording...") }
         await transcriptionService.stopRecording()
-        await MainActor.run { isRecording = false }
+        await MainActor.run { 
+            if !transcribedText.isEmpty {
+                let recording = Recording(text: transcribedText)
+                recordings.insert(recording, at: 0) // Add to beginning of list
+                addLog("Added recording: \(recording.id)")
+            }
+            transcribedText = ""
+            isRecording = false 
+        }
     }
 
     @MainActor

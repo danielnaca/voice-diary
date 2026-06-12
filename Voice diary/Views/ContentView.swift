@@ -20,14 +20,15 @@ struct ContentView: View {
                         .padding(.top)
                     
                     // Mini transcription
-                    if !viewModel.isInitializing {
-                        MiniTranscriptionView(text: viewModel.transcribedText)
-                            .padding(.horizontal)
-                    }
+                    MiniTranscriptionView(text: viewModel.transcribedText)
+                        .padding(.horizontal)
                     
                     // Tab View
                     TabView(selection: $selectedTab) {
-                        RecordingsListView()
+                        RecordingsListView(recordings: .init(
+                            get: { viewModel.recordings },
+                            set: { viewModel.recordings = $0 }
+                        ))
                             .tabItem {
                                 Label("List", systemImage: "list.bullet")
                             }
@@ -48,24 +49,24 @@ struct ContentView: View {
                 }
                 
                 // Floating record button
-                if !viewModel.isInitializing {
-                    RecordButton(isRecording: .init(
-                        get: { viewModel.isRecording },
+                RecordButton(
+                    isRecording: .init(
+                        get: { viewModel.isRecording || viewModel.isInitializing },
                         set: { _ in
                             Task {
                                 await viewModel.toggleRecording()
                             }
                         }
-                    )) {
+                    ),
+                    action: {
                         Task {
                             await viewModel.toggleRecording()
                         }
-                    }
-                    .padding(.bottom, 30)
-                }
-            }
-            .task {
-                await viewModel.initialize()
+                    },
+                    title: viewModel.buttonTitle
+                )
+                .disabled(viewModel.isInitializing)
+                .padding(.bottom, 30)
             }
         }
     }

@@ -24,3 +24,5 @@ struct StatusView: View {
         .cornerRadius(8)
     }
 }
+
+

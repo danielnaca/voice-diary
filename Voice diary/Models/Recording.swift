@@ -1,8 +1,9 @@
-//
+// 
 //  Recording.swift
 //  Voice diary
 //
-//  Core responsibility: Domain model for a voice recording
+//  Core responsibility: Data model for a voice recording
+//
 
 import Foundation
 
@@ -11,8 +12,8 @@ struct Recording: Identifiable {
     let text: String
     let timestamp: Date
     
-    init(id: UUID = UUID(), text: String, timestamp: Date = Date()) {
-        self.id = id
+    init(text: String, timestamp: Date = Date()) {
+        self.id = UUID()
         self.text = text
         self.timestamp = timestamp
     }

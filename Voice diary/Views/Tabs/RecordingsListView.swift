@@ -2,31 +2,36 @@
 //  RecordingsListView.swift
 //  Voice diary
 //
-//  Core responsibility: List of transcriptions
+//  Core responsibility: Displays list of recorded transcriptions
+//
 
 import SwiftUI
 
 struct RecordingsListView: View {
-    // TODO: Replace with CoreData fetch results
-    let recordings: [Recording] = []
+    @Binding var recordings: [Recording]
+    
+    private let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
     
     var body: some View {
         List {
             ForEach(recordings) { recording in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(recording.timestamp, format: .dateTime)
-                            .font(.caption)
-                        Text(recording.text)
-                            .lineLimit(1)
-                            .font(.body)
-                    }
-                    Spacer()
-                    Button("View") {
-                        // TODO: Navigation
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(dateFormatter.string(from: recording.timestamp))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    
+                    Text(recording.text)
+                        .lineLimit(2)
+                        .font(.body)
                 }
+                .padding(.vertical, 4)
             }
         }
+        .listStyle(PlainListStyle())
     }
 }

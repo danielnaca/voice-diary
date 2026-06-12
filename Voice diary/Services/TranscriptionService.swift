@@ -35,24 +35,35 @@ enum TranscriptionError: LocalizedError {
 }
 
 actor TranscriptionService {
+    // Recording session state (reset each time)
     private var audioEngine: AVAudioEngine?
     private var inputNode: AVAudioInputNode?
+    private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
+    private var analyzerTask: Task<Void, Never>?
+    private var transcriptionTask: Task<Void, Never>?
+    
+    // Persistent state (initialized once, reused)
     private var analyzer: SpeechAnalyzer?
     private var transcriber: SpeechTranscriber?
     private var audioFormat: AVAudioFormat?
-    private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
-    
-    private var analyzerTask: Task<Void, Never>?
-    private var transcriptionTask: Task<Void, Never>?
+    private var isInitialized = false
     
     typealias TranscriptionHandler = (String) -> Void
     typealias ErrorHandler = (Error) -> Void
     
     func initialize() async throws {
-        // Step 1: Check locale support
-        guard let locale = await SpeechTranscriber.supportedLocales.first(where: { $0.identifier == Locale.current.identifier }) else {
+        guard !isInitialized else { 
+            print("🔄 TranscriptionService already initialized, skipping...")
+            return 
+        }
+        
+        print("🚀 Initializing TranscriptionService for the first time...")
+        
+        // Step 1: Find supported locale equivalent to en-US
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
             throw TranscriptionError.localeNotSupported
         }
+        print("🌍 Found supported locale: \(locale.identifier) (equivalent to en-US)")
         
         // Step 2: Create transcriber
         transcriber = SpeechTranscriber(locale: locale,
@@ -60,7 +71,7 @@ actor TranscriptionService {
                                       reportingOptions: [.volatileResults],
                                       attributeOptions: [.audioTimeRange])
         
-        // Step 3: Check and install assets if needed
+        // Step 3: Check and install assets if needed (this is the expensive part!)
         if let transcriber = transcriber {
             try await installAssetsIfNeeded(for: transcriber, locale: locale)
         }
@@ -75,24 +86,39 @@ actor TranscriptionService {
         // Step 5: Create analyzer
         analyzer = SpeechAnalyzer(modules: [transcriber])
         
-        // Step 6: Prepare analyzer
+        // Step 6: Prepare analyzer (this is also expensive!)
         if let analyzer = analyzer {
             try await analyzer.prepareToAnalyze(in: format)
         }
+        
+        isInitialized = true
+        print("✅ TranscriptionService initialization complete!")
     }
     
     private func installAssetsIfNeeded(for transcriber: SpeechTranscriber, locale: Locale) async throws {
-        let isInstalled = await Set(SpeechTranscriber.installedLocales).contains(locale)
+        let installedLocales = await SpeechTranscriber.installedLocales
+        let isInstalled = Set(installedLocales).contains(locale)
+        
+        print("🔍 Checking assets for locale: \(locale.identifier)")
+        print("🔍 Installed locales: \(installedLocales.map(\.identifier))")
+        print("🔍 Is installed: \(isInstalled)")
+        
         if !isInstalled {
+            print("📥 Starting asset download for \(locale.identifier)...")
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                 try await request.downloadAndInstall()
+                print("✅ Asset download completed for \(locale.identifier)")
+            } else {
+                print("⚠️ No asset installation request needed for \(locale.identifier)")
             }
+        } else {
+            print("✅ Assets already installed for \(locale.identifier)")
         }
     }
     
     func startRecording(onTranscription: @escaping TranscriptionHandler,
                        onError: @escaping ErrorHandler) async throws {
-        // Create fresh transcriber and analyzer
+        // Ensure we're initialized (this will only run once)
         try await initialize()
         
         guard let analyzer = analyzer,
@@ -205,14 +231,13 @@ actor TranscriptionService {
         analyzerTask?.cancel()
         transcriptionTask?.cancel()
         
-        // Cleanup
+        // Cleanup session state only (keep analyzer, transcriber, audioFormat for reuse)
         audioEngine = nil
         inputNode = nil
-        analyzer = nil
-        transcriber = nil
-        audioFormat = nil
         inputContinuation = nil
         analyzerTask = nil
         transcriptionTask = nil
+        
+        print("🛑 Recording session cleaned up (keeping initialized components for reuse)")
     }
 }
