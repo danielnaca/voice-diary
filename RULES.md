@@ -31,10 +31,10 @@
 - **Architecture**: MVVM with @Observable
 
 ### Core Technologies
-- **Speech**: Apple SpeechAnalyzer (NOT SFSpeechRecognizer)
-- **Storage**: CloudKit + Core Data
+- **Speech**: FluidAudio Swift package running Parakeet TDT v3 (CoreML) on-device. ~460 MB model downloaded once at first launch.
+- **Storage**: SwiftData with private CloudKit (`iCloud.co.uk.cursive.Voice-diary`). iCloud is mandatory — the app hard-gates first launch on iCloud sign-in. All `@Model` properties must have default values (CloudKit can't enforce NOT NULL — adding a required property post-launch breaks sync irrecoverably). Don't use `@Attribute(.unique)` — incompatible with CloudKit.
 - **LLM**: Claude API (Haiku model) for summaries
-- **No External Packages**: Apple frameworks only
+- **External Packages**: FluidAudio only. Anything else must be justified.
 
 ## Code Style Enforcement
 
@@ -86,15 +86,24 @@ VoiceDiary/
 
 ## Implementation Guidelines
 
-### SpeechAnalyzer Specific
+### FluidAudio Specific
 ```swift
-// ALWAYS use this pattern for SpeechAnalyzer
-let transcriber = SpeechTranscriber(locale: .current, preset: .offlineTranscription)
-let analyzer = SpeechAnalyzer(modules: [transcriber])
+// AsrManager is NOT Sendable — wrap it in an actor.
+@preconcurrency import FluidAudio
 
-// NEVER use SFSpeechRecognizer
-// WRONG: let recognizer = SFSpeechRecognizer()
+private actor AsrEngine {
+    private var manager: AsrManager?
+    func loadModels(progressHandler: @escaping @Sendable (DownloadUtils.DownloadProgress) -> Void) async throws {
+        let models = try await AsrModels.downloadAndLoad(version: .v3, encoderPrecision: .int8, progressHandler: progressHandler)
+        let manager = AsrManager(config: .default)
+        try await manager.initialize(models: models)
+        self.manager = manager
+    }
+}
 ```
+- Always use Parakeet `.v3` with `.int8` encoder for multilingual support.
+- Always route audio through `AudioConverter` — never hand-decode WAV buffers.
+- Recordings shorter than 1 second should be rejected before calling `transcribe`.
 
 ### View Guidelines
 - Maximum 150 lines per SwiftUI view file
@@ -152,7 +161,7 @@ enum UserError: LocalizedError {
 **VERSION 1 ONLY** - Do not implement v2/v3/v4 features unless explicitly asked
 
 1. Basic recording and transcription
-2. List view with Core Data
+2. List view with SwiftData (`@Query`)
 3. CloudKit sync (basic)
 4. Delete functionality
 

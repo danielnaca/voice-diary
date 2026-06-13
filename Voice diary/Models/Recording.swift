@@ -2,18 +2,23 @@
 //  Recording.swift
 //  Voice diary
 //
-//  Core responsibility: Domain model for a voice recording
+//  Core responsibility: SwiftData model for a voice recording.
 
 import Foundation
+import SwiftData
 
-struct Recording: Identifiable {
-    let id: UUID
-    let text: String
-    let timestamp: Date
-    
-    init(id: UUID = UUID(), text: String, timestamp: Date = Date()) {
+@Model
+final class Recording {
+    // All properties have defaults so CloudKit can always materialize a record.
+    var id: UUID = UUID()
+    var text: String = ""
+    var timestamp: Date = Date()
+    var duration: TimeInterval = 0
+
+    init(id: UUID = UUID(), text: String = "", timestamp: Date = Date(), duration: TimeInterval = 0) {
         self.id = id
         self.text = text
         self.timestamp = timestamp
+        self.duration = duration
     }
 }

@@ -1,11 +1,11 @@
 # Voice Diary App - Project Brief
 
 ## Role and mindset
-- You are an iOS developer with deep knowledge of Swift, SwiftUI, iOS 26 APIs (including SpeechAnalyzer, CloudKit, BGTaskScheduler, WidgetKit).
-- Prioritize simplicity, performance, and privacy. Default to Apple-native frameworks and avoid external dependencies.
+- You are an iOS developer with deep knowledge of Swift, SwiftUI, iOS 26 APIs (CloudKit, BGTaskScheduler, WidgetKit), and on-device ML via CoreML.
+- Prioritize simplicity, performance, and privacy. Default to Apple-native frameworks where they fit; the only third-party dependency is FluidAudio for speech recognition.
 
 ## Executive Summary
-A minimalist iOS 26+ voice transcription app leveraging Apple's SpeechAnalyzer API for offline-first, high-quality transcription with intelligent summarization capabilities.
+A minimalist iOS 26+ voice transcription app leveraging FluidAudio + NVIDIA's Parakeet TDT v3 model (running locally via CoreML) for offline-first, high-quality multilingual transcription with intelligent summarization capabilities.
 
 ## Core Philosophy
 - **Simplicity over complexity**: Every feature must justify its existence
@@ -15,10 +15,10 @@ A minimalist iOS 26+ voice transcription app leveraging Apple's SpeechAnalyzer A
 
 ## Technical Constraints
 - **iOS Version**: 26.0+ exclusively (no backward compatibility)
-- **Speech**: Apple SpeechAnalyzer (NOT SFSpeechRecognizer)
+- **Speech**: FluidAudio (Swift package) running Parakeet TDT v3 via CoreML on-device. Model bundle is ~460 MB, downloaded once at first launch.
 - **Device Support**: iPhone only initially
-- **Offline-First**: Core functionality works without internet
-- **No External Dependencies**: Apple frameworks only
+- **Offline-First**: All transcription is on-device. Internet only required for the one-time model download.
+- **External Dependencies**: FluidAudio only. Everything else is Apple frameworks.
 
 ## Architecture Principles
 1. **Single Responsibility**: Each class/struct does ONE thing
@@ -29,11 +29,11 @@ A minimalist iOS 26+ voice transcription app leveraging Apple's SpeechAnalyzer A
 
 ## Data Flow
 ```
-User Speech → SpeechAnalyzer → Transcription Model → CloudKit/CoreData
-                                        ↓
-                                  Summary Service → LLM API
-                                        ↓
-                                    View Models → SwiftUI Views
+User Speech → AVAudioEngine (file) → FluidAudio AsrManager → Transcription Model → CloudKit/CoreData
+                                                                       ↓
+                                                                 Summary Service → LLM API
+                                                                       ↓
+                                                                   View Models → SwiftUI Views
 ```
 
 ## Version 1.0 Features
@@ -45,13 +45,15 @@ User Speech → SpeechAnalyzer → Transcription Model → CloudKit/CoreData
 - 
 
 ### Technical Implementation
-- `TranscriptionManager`: Handles SpeechAnalyzer interaction
-- `StorageManager`: CloudKit + Core Data sync
+- `TranscriptionService`: Wraps FluidAudio's AsrManager; owns model readiness and record/transcribe lifecycle
+- `OnboardingView`: First-launch model download screen with progress and cellular warning
+- `Recording` (`@Model`): SwiftData entity synced via private CloudKit (`iCloud.co.uk.cursive.Voice-diary`). All properties have defaults — CloudKit's "no NOT NULL" constraint.
+- `CloudAccountService`: monitors `CKAccountStatus`. App hard-gates first launch until iCloud is available.
 - `TranscriptionListView`: Simple SwiftUI list
 - `TranscriptionDetailView`: Full text display
 
 ### Proof of Concept Milestones
-1. "Hello World" with SpeechAnalyzer - transcribe 10 seconds
+1. ✅ One-tap recording → Parakeet TDT v3 transcription
 2. Store and retrieve from CloudKit
 3. Complete list/detail navigation
 4. Polish and error handling

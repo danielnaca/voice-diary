@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		BE04D9562FC3D6150097B0BC /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = BE04D9552FC3D6150097B0BC /* FluidAudio */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		BE7E18FB2E819589006FC5FC /* Voice diary.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Voice diary.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -36,6 +40,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BE04D9562FC3D6150097B0BC /* FluidAudio in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -78,6 +83,7 @@
 			);
 			name = "Voice diary";
 			packageProductDependencies = (
+				BE04D9552FC3D6150097B0BC /* FluidAudio */,
 			);
 			productName = "Voice diary";
 			productReference = BE7E18FB2E819589006FC5FC /* Voice diary.app */;
@@ -107,6 +113,9 @@
 			);
 			mainGroup = BE7E18F22E819589006FC5FC;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				BE04D9542FC3D6150097B0BC /* XCRemoteSwiftPackageReference "FluidAudio" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = BE7E18FC2E819589006FC5FC /* Products */;
 			projectDirPath = "";
@@ -349,6 +358,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		BE04D9542FC3D6150097B0BC /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		BE04D9552FC3D6150097B0BC /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BE04D9542FC3D6150097B0BC /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = BE7E18F32E819589006FC5FC /* Project object */;
 }

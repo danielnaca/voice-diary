@@ -2,213 +2,252 @@
 //  TranscriptionService.swift
 //  Voice diary
 //
-//  Core responsibility: Handles speech-to-text conversion and audio processing
+//  Core responsibility: Loads the on-device ASR model and runs record/transcribe.
 
+@preconcurrency import FluidAudio
+import AVFoundation
 import Foundation
-import Speech
-import AVFAudio
+import os.log
 
-enum TranscriptionError: LocalizedError {
-    case localeNotSupported
-    case assetInstallationFailed(Error)
-    case audioSetupFailed
-    case formatConversionFailed
-    case transcriptionFailed(Error)
-    case analysisFailed(Error)
-    
-    var errorDescription: String? {
+private let logger = Logger(subsystem: "com.voicediary", category: "transcription")
+
+// MARK: - Public state types
+
+enum LoadPhase: Equatable {
+    case listing
+    case downloading
+    case compiling
+
+    var label: String {
         switch self {
-        case .localeNotSupported:
-            return "Current language is not supported"
-        case .assetInstallationFailed(let error):
-            return "Failed to install language assets: \(error.localizedDescription)"
-        case .audioSetupFailed:
-            return "Failed to setup audio recording"
-        case .formatConversionFailed:
-            return "Failed to convert audio format"
-        case .transcriptionFailed(let error):
-            return "Transcription error: \(error.localizedDescription)"
-        case .analysisFailed(let error):
-            return "Analysis error: \(error.localizedDescription)"
+        case .listing: return "Preparing…"
+        case .downloading: return "Downloading speech model…"
+        case .compiling: return "Optimizing for your device…"
         }
     }
 }
 
-actor TranscriptionService {
+enum ModelReadiness: Equatable {
+    case notStarted
+    case loading(fraction: Double, phase: LoadPhase)
+    case ready
+    case failed(message: String)
+}
+
+enum RecordingState: Equatable {
+    case idle
+    case recording
+    case transcribing
+}
+
+enum TranscriptionError: LocalizedError {
+    case modelNotReady
+    case audioTooShort
+    case modelLoadFailed(Error)
+    case recordingFailed(Error)
+    case transcriptionFailed(Error)
+
+    var errorDescription: String? {
+        switch self {
+        case .modelNotReady:
+            return "Speech model is still loading."
+        case .audioTooShort:
+            return "Recording was too short — please record at least 1 second."
+        case .modelLoadFailed(let error):
+            return "Failed to load the speech model: \(error.localizedDescription)"
+        case .recordingFailed(let error):
+            return "Could not record audio: \(error.localizedDescription)"
+        case .transcriptionFailed(let error):
+            return "Could not transcribe the recording: \(error.localizedDescription)"
+        }
+    }
+
+    var isRecoverable: Bool {
+        switch self {
+        case .modelNotReady, .modelLoadFailed, .recordingFailed, .transcriptionFailed:
+            return true
+        case .audioTooShort:
+            return false
+        }
+    }
+}
+
+// MARK: - Service
+
+@MainActor
+@Observable
+final class TranscriptionService {
+    static let shared = TranscriptionService()
+
+    private(set) var readiness: ModelReadiness = .notStarted
+    private(set) var recordingState: RecordingState = .idle
+
+    static let levelBarCount = 40
+
+    private(set) var recentLevels: [Float] = Array(repeating: 0, count: TranscriptionService.levelBarCount)
+
+    private let asrManager = AsrManager(config: .default)
+    private var modelsLoaded = false
     private var audioEngine: AVAudioEngine?
-    private var inputNode: AVAudioInputNode?
-    private var analyzer: SpeechAnalyzer?
-    private var transcriber: SpeechTranscriber?
-    private var audioFormat: AVAudioFormat?
-    private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
-    
-    private var analyzerTask: Task<Void, Never>?
-    private var transcriptionTask: Task<Void, Never>?
-    
-    typealias TranscriptionHandler = (String) -> Void
-    typealias ErrorHandler = (Error) -> Void
-    
-    func initialize() async throws {
-        // Step 1: Check locale support
-        guard let locale = await SpeechTranscriber.supportedLocales.first(where: { $0.identifier == Locale.current.identifier }) else {
-            throw TranscriptionError.localeNotSupported
-        }
-        
-        // Step 2: Create transcriber
-        transcriber = SpeechTranscriber(locale: locale,
-                                      transcriptionOptions: [],
-                                      reportingOptions: [.volatileResults],
-                                      attributeOptions: [.audioTimeRange])
-        
-        // Step 3: Check and install assets if needed
-        if let transcriber = transcriber {
-            try await installAssetsIfNeeded(for: transcriber, locale: locale)
-        }
-        
-        // Step 4: Setup audio format
-        guard let transcriber = transcriber,
-              let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-            throw TranscriptionError.audioSetupFailed
-        }
-        audioFormat = format
-        
-        // Step 5: Create analyzer
-        analyzer = SpeechAnalyzer(modules: [transcriber])
-        
-        // Step 6: Prepare analyzer
-        if let analyzer = analyzer {
-            try await analyzer.prepareToAnalyze(in: format)
-        }
-    }
-    
-    private func installAssetsIfNeeded(for transcriber: SpeechTranscriber, locale: Locale) async throws {
-        let isInstalled = await Set(SpeechTranscriber.installedLocales).contains(locale)
-        if !isInstalled {
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                try await request.downloadAndInstall()
-            }
-        }
-    }
-    
-    func startRecording(onTranscription: @escaping TranscriptionHandler,
-                       onError: @escaping ErrorHandler) async throws {
-        // Create fresh transcriber and analyzer
-        try await initialize()
-        
-        guard let analyzer = analyzer,
-              let transcriber = transcriber,
-              let analyzerFormat = audioFormat else {
-            throw TranscriptionError.audioSetupFailed
-        }
-        
-        // Setup audio engine
-        audioEngine = AVAudioEngine()
-        inputNode = audioEngine?.inputNode
-        
-        guard let audioEngine = audioEngine,
-              let inputNode = inputNode else {
-            throw TranscriptionError.audioSetupFailed
-        }
-        
-        // Get native format and create converter
-        let nativeFormat = inputNode.outputFormat(forBus: 0)
-        guard let converter = AVAudioConverter(from: nativeFormat, to: analyzerFormat) else {
-            throw TranscriptionError.formatConversionFailed
-        }
-        
-        // Create input stream
-        let (inputSequence, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
-        inputContinuation = continuation
-        
-        // Install tap
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nativeFormat) { [weak self] buffer, time in
-            self?.processTap(buffer: buffer,
-                           time: time,
-                           nativeFormat: nativeFormat,
-                           analyzerFormat: analyzerFormat,
-                           converter: converter,
-                           continuation: continuation)
-        }
-        
-        // Start analysis
-        analyzerTask = Task {
-            do {
-                try await analyzer.analyzeSequence(inputSequence)
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
-            } catch {
-                if !Task.isCancelled {
-                    onError(TranscriptionError.analysisFailed(error))
-                }
-            }
-        }
-        
-        // Handle transcription
-        transcriptionTask = Task {
-            do {
-                var finalText = AttributedString()
-                for try await result in transcriber.results {
-                    if result.isFinal {
-                        finalText.append(result.text)
-                        onTranscription(String(finalText.characters))
+    private var audioFile: AVAudioFile?
+    private var recordingURL: URL?
+    private var recordingStart: Date?
+
+    private init() {}
+
+    // MARK: Model loading
+
+    func loadModel() async {
+        if case .ready = readiness { return }
+        if case .loading = readiness { return }
+
+        readiness = .loading(fraction: 0, phase: .listing)
+
+        do {
+            let models = try await AsrModels.downloadAndLoad(
+                version: .v3,
+                encoderPrecision: .int8,
+                progressHandler: { progress in
+                    Task { @MainActor in
+                        TranscriptionService.shared.applyProgress(progress)
                     }
                 }
-            } catch {
-                if !Task.isCancelled {
-                    onError(TranscriptionError.transcriptionFailed(error))
-                }
+            )
+            try await asrManager.loadModels(models)
+            modelsLoaded = true
+            readiness = .ready
+            logger.info("Model ready")
+        } catch {
+            logger.error("Model load failed: \(error.localizedDescription)")
+            readiness = .failed(message: error.localizedDescription)
+        }
+    }
+
+    func retryLoad() async {
+        readiness = .notStarted
+        await loadModel()
+    }
+
+    private func applyProgress(_ progress: DownloadUtils.DownloadProgress) {
+        let phase: LoadPhase
+        switch progress.phase {
+        case .listing: phase = .listing
+        case .downloading: phase = .downloading
+        case .compiling: phase = .compiling
+        }
+        // Don't regress past .ready (late callbacks after success).
+        if case .ready = readiness { return }
+        readiness = .loading(fraction: progress.fractionCompleted, phase: phase)
+    }
+
+    // MARK: Recording
+
+    func startRecording() throws {
+        guard case .ready = readiness else { throw TranscriptionError.modelNotReady }
+        guard recordingState == .idle else { return }
+
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.record, mode: .default)
+            try session.setActive(true)
+        } catch {
+            throw TranscriptionError.recordingFailed(error)
+        }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rec-\(UUID().uuidString).caf")
+
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forWriting: url, settings: format.settings)
+        } catch {
+            throw TranscriptionError.recordingFailed(error)
+        }
+
+        recentLevels = Array(repeating: 0, count: Self.levelBarCount)
+
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            try? file.write(from: buffer)
+            let level = Self.computeLevel(buffer: buffer)
+            Task { @MainActor in
+                TranscriptionService.shared.appendLevel(level)
             }
         }
-        
-        // Start audio engine
-        try audioEngine.start()
-    }
-    
-    private func processTap(buffer: AVAudioPCMBuffer,
-                          time: AVAudioTime,
-                          nativeFormat: AVAudioFormat,
-                          analyzerFormat: AVAudioFormat,
-                          converter: AVAudioConverter,
-                          continuation: AsyncStream<AnalyzerInput>.Continuation) {
-        let frameCount = AVAudioFrameCount(Double(buffer.frameLength) * analyzerFormat.sampleRate / nativeFormat.sampleRate)
-        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: analyzerFormat, frameCapacity: frameCount) else { return }
-        
-        var error: NSError?
-        converter.convert(to: outputBuffer, error: &error) { inNumPackets, outStatus in
-            outStatus.pointee = .haveData
-            return buffer
+
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            throw TranscriptionError.recordingFailed(error)
         }
-        
-        if error == nil {
-            let cmTime = CMTime(seconds: time.audioTimeStamp.mSampleTime / Double(nativeFormat.sampleRate),
-                              preferredTimescale: 44100)
-            let input = AnalyzerInput(buffer: outputBuffer, bufferStartTime: cmTime)
-            continuation.yield(input)
-        }
+
+        self.audioEngine = engine
+        self.audioFile = file
+        self.recordingURL = url
+        self.recordingStart = Date()
+        self.recordingState = .recording
     }
-    
-    func stopRecording() async {
-        // Stop audio engine
+
+    func stopRecording() async throws -> Recording {
+        guard recordingState == .recording, let url = recordingURL else {
+            throw TranscriptionError.recordingFailed(
+                NSError(domain: "voicediary", code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: "No active recording"])
+            )
+        }
+
+        let duration = Date().timeIntervalSince(recordingStart ?? .now)
+
         audioEngine?.stop()
-        inputNode?.removeTap(onBus: 0)
-        
-        // Close input stream
-        inputContinuation?.finish()
-        
-        // Wait for final results
-        try? await Task.sleep(for: .milliseconds(500))
-        
-        // Cancel tasks
-        analyzerTask?.cancel()
-        transcriptionTask?.cancel()
-        
-        // Cleanup
+        audioEngine?.inputNode.removeTap(onBus: 0)
         audioEngine = nil
-        inputNode = nil
-        analyzer = nil
-        transcriber = nil
-        audioFormat = nil
-        inputContinuation = nil
-        analyzerTask = nil
-        transcriptionTask = nil
+        audioFile = nil
+        recordingURL = nil
+        recordingStart = nil
+
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        guard duration >= 1.0 else {
+            recordingState = .idle
+            throw TranscriptionError.audioTooShort
+        }
+
+        recordingState = .transcribing
+        do {
+            var decoderState = TdtDecoderState.make(decoderLayers: 2)
+            let result = try await asrManager.transcribe(url, decoderState: &decoderState)
+            let recording = Recording(text: result.text, timestamp: Date(), duration: duration)
+            recordingState = .idle
+            return recording
+        } catch {
+            recordingState = .idle
+            throw TranscriptionError.transcriptionFailed(error)
+        }
+    }
+
+    // MARK: Audio level metering
+
+    private func appendLevel(_ level: Float) {
+        recentLevels.removeFirst()
+        recentLevels.append(level)
+    }
+
+    private static func computeLevel(buffer: AVAudioPCMBuffer) -> Float {
+        guard let channelData = buffer.floatChannelData?.pointee else { return 0 }
+        let count = Int(buffer.frameLength)
+        guard count > 0 else { return 0 }
+        var sum: Float = 0
+        for i in 0..<count {
+            let sample = channelData[i]
+            sum += sample * sample
+        }
+        let rms = sqrt(sum / Float(count))
+        let db = 20 * log10(max(rms, 0.000001))
+        // Map -60 dB → 0, 0 dB → 1.
+        return max(0, min(1, (db + 60) / 60))
     }
 }

@@ -8,7 +8,5 @@
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>We need microphone access to record your voice for transcription.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>We need speech recognition to transcribe your voice recordings.</string>
 </dict>
 </plist>
